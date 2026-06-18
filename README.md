@@ -64,8 +64,11 @@ flowchart LR
   LED -- outbox CDC --> BUS -- ledger.posting.recorded --> LAKE
 ```
 
-Full context/container diagrams and the two core flows (deposit, withdrawal saga)
-are in **[`docs/architecture/00-overview.md`](docs/architecture/00-overview.md)**.
+> The diagram above is the simplified view. The **single canonical diagram of
+> every component** — actors, chains, contracts, RPC, services, custody, stores —
+> is in **[`docs/diagrams/system-architecture.md`](docs/diagrams/system-architecture.md)**.
+> Container/context diagrams and the two core flows (deposit, withdrawal saga)
+> are in **[`docs/architecture/00-overview.md`](docs/architecture/00-overview.md)**.
 
 ## Services
 
