@@ -17,6 +17,15 @@
 
 ## The diagram
 
+A pre-rendered PNG (`system-architecture.png`, used as the README hero) is kept
+alongside this file. The Mermaid source below is the source of truth — re-render
+the PNG after any edit with [`scripts/render-diagrams.sh`](../../scripts/render-diagrams.sh)
+(uses the `mermaid-cli` Docker image; no local install needed).
+
+![Crypto Rails full system architecture](system-architecture.png)
+
+<details><summary>Mermaid source</summary>
+
 ```mermaid
 flowchart LR
   %% ===================== External actors =====================
@@ -130,6 +139,8 @@ flowchart LR
   class PG,RD,LAKE store;
   class SIGN,MPC,HSM custody;
 ```
+
+</details>
 
 ## Reading the diagram
 

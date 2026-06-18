@@ -14,6 +14,11 @@ MPC/HSM tiered custody · saga orchestration · gRPC/Protobuf contracts ·
 12 ADRs · 9 architecture docs
 </em></p>
 
+<p align="center">
+  <img src="docs/diagrams/system-architecture.png" alt="Crypto Rails — full system architecture: external actors, blockchains, Solidity contracts, RPC layer, async TypeScript services, isolated MPC/HSM custody, Go ledger, and the Kafka backbone with Postgres/Redis/data lake" width="100%">
+  <br><sub>Every component in one view — <a href="docs/diagrams/system-architecture.md">source &amp; legend</a></sub>
+</p>
+
 ---
 
 ## The core problem
