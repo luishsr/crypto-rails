@@ -1,0 +1,169 @@
+# Full local stack: the async backbone (Redpanda = Kafka API), the synchronous
+# system of record (Postgres), the high-speed state cache (Redis), and every
+# service. Redpanda is used instead of Kafka+ZK for a lighter single-binary dev
+# experience while speaking the identical Kafka protocol the prod MSK cluster does.
+name: crypto-rails
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.4
+    command:
+      - redpanda start
+      - --smp 1
+      - --overprovisioned
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092" # host access for tooling
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  console:
+    image: redpandadata/console:v2.7.2
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+    ports:
+      - "8080:8080" # Kafka topic/consumer-group inspector
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ledger
+      POSTGRES_DB: ledger
+    command:
+      # Tuned for an append-heavy immutable ledger workload.
+      - "postgres"
+      - "-c"
+      - "wal_level=logical" # enable CDC/outbox -> data lake
+      - "-c"
+      - "max_connections=200"
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ledger-core:
+    build:
+      context: ..
+      dockerfile: services/ledger-core/Dockerfile
+    environment:
+      LEDGER_DB_DSN: postgres://ledger:ledger@postgres:5432/ledger?sslmode=disable
+      LEDGER_GRPC_ADDR: ":50051"
+      KAFKA_BROKERS: redpanda:9092
+    ports:
+      - "50051:50051"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+
+  node-gateway:
+    build:
+      context: ..
+      dockerfile: services/node-gateway/Dockerfile
+    environment:
+      REDIS_URL: redis://redis:6379
+      # Self-hosted node URLs first, managed providers as ranked fallbacks.
+      EVM_ETHEREUM_RPCS: "http://geth:8545,https://mainnet.infura.io/v3/$${INFURA_KEY},https://eth-mainnet.g.alchemy.com/v2/$${ALCHEMY_KEY}"
+      BTC_RPCS: "http://bitcoind:8332"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  wallet:
+    build:
+      context: ..
+      dockerfile: services/wallet/Dockerfile
+    environment:
+      WALLET_GRPC_ADDR: ":50054"
+      REDIS_URL: redis://redis:6379
+      LEDGER_DB_DSN: postgres://ledger:ledger@postgres:5432/ledger?sslmode=disable
+    ports:
+      - "50054:50054"
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  chain-indexer:
+    build:
+      context: ..
+      dockerfile: services/chain-indexer/Dockerfile
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      REDIS_URL: redis://redis:6379
+      NODE_GATEWAY_URL: http://node-gateway:8081
+      WALLET_GRPC_ADDR: wallet:50054
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  crypto-orchestrator:
+    build:
+      context: ..
+      dockerfile: services/crypto-orchestrator/Dockerfile
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      LEDGER_GRPC_ADDR: ledger-core:50051
+      SIGNING_GRPC_ADDR: signing-service:50052
+      GAS_ORACLE_URL: http://gas-oracle:8082
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      ledger-core:
+        condition: service_started
+
+  signing-service:
+    build:
+      context: ..
+      dockerfile: services/signing-service/Dockerfile
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      SIGNING_GRPC_ADDR: ":50052"
+      # In prod these are MPC node coordinates / HSM PKCS#11 slots, never raw keys.
+      MPC_COORDINATOR_URL: http://mpc-coordinator:9000
+      HSM_PKCS11_MODULE: /usr/lib/softhsm/libsofthsm2.so
+    ports:
+      - "50052:50052"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  gas-oracle:
+    build:
+      context: ..
+      dockerfile: services/gas-oracle/Dockerfile
+    environment:
+      NODE_GATEWAY_URL: http://node-gateway:8081
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy

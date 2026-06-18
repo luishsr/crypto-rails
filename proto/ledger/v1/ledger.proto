@@ -1,0 +1,110 @@
+syntax = "proto3";
+
+// Ledger Core is the SYNCHRONOUS source of truth for balances. It is owned by
+// the Go core-banking team and consumed by the (TypeScript) crypto services
+// over gRPC. The contract is intentionally narrow and append-only: the crypto
+// world is eventually consistent, but the moment money changes hands we demand
+// a strongly-consistent, double-entry, ACID posting here.
+package cryptorails.ledger.v1;
+
+option go_package = "github.com/soaresluis/crypto-rails/services/ledger-core/gen/ledger/v1;ledgerv1";
+
+import "google/protobuf/timestamp.proto";
+
+// Money is represented as an integer minor unit (e.g. wei, satoshi, fiat cents)
+// plus an asset code. We NEVER use floating point for value. For assets whose
+// native precision exceeds int64 (wei), `units` carries the value as a decimal
+// string and `scale` records the number of fractional digits.
+message Money {
+  string asset = 1;   // ISO-4217 ("AED","USD") or crypto symbol ("ETH","BTC","USDC")
+  string units = 2;   // signed integer string in minor units, e.g. "1000000000000000000"
+  uint32 scale = 3;   // fractional digits the minor unit represents (ETH=18, BTC=8, USD=2)
+}
+
+enum AccountType {
+  ACCOUNT_TYPE_UNSPECIFIED = 0;
+  ACCOUNT_TYPE_USER_WALLET = 1;     // a customer's spendable balance (liability for us)
+  ACCOUNT_TYPE_OMNIBUS_HOT = 2;     // pooled on-chain hot custody (asset we control)
+  ACCOUNT_TYPE_OMNIBUS_COLD = 3;    // pooled cold custody (asset we control)
+  ACCOUNT_TYPE_FEE_INCOME = 4;      // our revenue from spreads / network fee markup
+  ACCOUNT_TYPE_NETWORK_FEE = 5;     // gas / miner fees paid out (expense)
+  ACCOUNT_TYPE_IN_FLIGHT = 6;       // value committed to chain but not yet final
+  ACCOUNT_TYPE_SUSPENSE = 7;        // unreconciled / manual-review bucket
+}
+
+message Account {
+  string id = 1;                    // ULID
+  AccountType type = 2;
+  string owner_id = 3;              // customer id, or "TREASURY" for omnibus accounts
+  string asset = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+// A Posting is one leg of a transaction. Sum of all legs in a Transaction MUST
+// be zero per-asset (double-entry invariant enforced inside the DB transaction).
+message Posting {
+  string account_id = 1;
+  Money amount = 2;                 // signed: debit negative, credit positive (our convention documented in ADR-0005)
+}
+
+// PostTransaction is the ONLY write path into the ledger. It is idempotent on
+// `idempotency_key`: replaying the same key returns the original transaction
+// instead of double-posting (critical because Kafka delivers at-least-once).
+message PostTransactionRequest {
+  string idempotency_key = 1;       // typically the saga / intent id
+  string reference = 2;             // human-readable e.g. "deposit:0xabc...:logIndex=3"
+  repeated Posting postings = 3;
+  map<string, string> metadata = 4; // chain, tx_hash, confirmations, etc. (immutable audit trail)
+}
+
+message PostTransactionResponse {
+  string transaction_id = 1;
+  bool idempotent_replay = 2;       // true if we returned a pre-existing transaction
+  google.protobuf.Timestamp posted_at = 3;
+}
+
+// Two-phase value movement for withdrawals: we RESERVE first (debit user,
+// credit in-flight) so the balance can never be double-spent while the chain
+// txn is pending, then COMMIT (in-flight -> hot/network-fee) on confirmation,
+// or RELEASE (reverse) if the broadcast fails.
+message ReserveRequest {
+  string idempotency_key = 1;
+  string user_account_id = 2;
+  Money amount = 3;
+  Money max_network_fee = 4;        // fat-finger / gas-spike guard reserved alongside principal
+}
+message ReserveResponse { string reservation_id = 1; }
+
+message CommitReservationRequest {
+  string reservation_id = 1;
+  Money actual_network_fee = 2;     // real gas paid, refund difference to user
+  string settlement_reference = 3;  // on-chain tx hash
+}
+message CommitReservationResponse { string transaction_id = 1; }
+
+message ReleaseReservationRequest {
+  string reservation_id = 1;
+  string reason = 2;
+}
+message ReleaseReservationResponse { string transaction_id = 1; }
+
+message GetBalanceRequest {
+  string account_id = 1;
+}
+message GetBalanceResponse {
+  Money available = 1;              // settled, spendable now
+  Money reserved = 2;               // in-flight withdrawals
+  Money pending_incoming = 3;       // deposits seen on-chain but not yet final
+}
+
+service LedgerService {
+  // Atomic, idempotent, balanced multi-leg post. Returns INVALID_ARGUMENT if
+  // legs do not net to zero per asset.
+  rpc PostTransaction(PostTransactionRequest) returns (PostTransactionResponse);
+
+  rpc Reserve(ReserveRequest) returns (ReserveResponse);
+  rpc CommitReservation(CommitReservationRequest) returns (CommitReservationResponse);
+  rpc ReleaseReservation(ReleaseReservationRequest) returns (ReleaseReservationResponse);
+
+  rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
+}

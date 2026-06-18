@@ -1,0 +1,61 @@
+name: ci
+
+# Polyglot CI: each language toolchain is its own job so failures are isolated
+# and the matrix runs in parallel. This is the executable proof that the
+# cross-team contracts (proto), the Go core, the TS services, and the Solidity
+# contracts all stay green together.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  proto:
+    name: proto • lint + breaking-change
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: bufbuild/buf-action@v1
+        with:
+          lint: true
+          # Block changes that would break Go or TS consumers of the contract.
+          breaking: true
+          breaking_against: "https://github.com/${{ github.repository }}.git#branch=main"
+
+  go:
+    name: ledger-core • build + test (race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.25" }
+      - name: build
+        run: cd services/ledger-core && go build ./...
+      - name: vet
+        run: cd services/ledger-core && go vet ./...
+      - name: test
+        run: cd services/ledger-core && go test -race ./...
+
+  typescript:
+    name: ts services • typecheck + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: "npm" }
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+
+  contracts:
+    name: solidity • compile + forge test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+      - name: compile
+        run: cd contracts && solc --bin --abi --optimize -o build/ --overwrite src/*.sol
+      - name: forge test
+        run: cd contracts && forge test -vvv

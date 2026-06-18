@@ -1,0 +1,35 @@
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+.npm/
+
+# Go
+/services/ledger-core/bin/
+*.test
+*.out
+
+# Generated protobuf stubs (regenerated via `make proto`)
+/packages/proto-gen/src/gen/
+/services/ledger-core/gen/**/*.pb.go
+/services/ledger-core/gen/**/*_grpc.pb.go
+
+# Solidity
+contracts/build/
+contracts/out/
+contracts/cache/
+
+# Env & secrets — NEVER commit. Key material lives in HSM/MPC, not files.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local data
+deploy/data/
+*.log
+.DS_Store
+
+# The originating job spec — kept locally, not part of the public showcase.
+scope.md

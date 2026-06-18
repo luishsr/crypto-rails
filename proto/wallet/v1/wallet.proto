@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+// Wallet Service owns address lifecycle: deterministic derivation of per-user
+// deposit addresses, the mapping address->user (so the indexer can attribute
+// inbound funds), and sweep planning (moving deposits from forwarder addresses
+// into the omnibus hot wallet). It holds NO private keys — derivation of
+// receive addresses is public-key only (xpub), signing lives in signing-service.
+package cryptorails.wallet.v1;
+
+option go_package = "github.com/soaresluis/crypto-rails/services/wallet/gen/wallet/v1;walletv1";
+
+enum AddressKind {
+  ADDRESS_KIND_UNSPECIFIED = 0;
+  ADDRESS_KIND_DEPOSIT = 1;    // per-user receive address (EVM forwarder / UTXO HD leaf)
+  ADDRESS_KIND_HOT = 2;        // omnibus hot
+  ADDRESS_KIND_COLD = 3;       // omnibus cold
+}
+
+message DeriveDepositAddressRequest {
+  string user_id = 1;
+  string chain = 2;            // "ethereum","bitcoin",...
+  string asset = 3;
+}
+message DeriveDepositAddressResponse {
+  string address = 1;
+  string derivation_path = 2;  // e.g. m/44'/60'/0'/0/idx
+  AddressKind kind = 3;
+}
+
+// Reverse lookup used by the indexer at high RPS — served from Redis, backed by
+// Postgres. Returning user_id="" means "not ours, ignore".
+message ResolveAddressRequest { string chain = 1; string address = 2; }
+message ResolveAddressResponse {
+  string user_id = 1;
+  string asset = 2;
+  AddressKind kind = 3;
+}
+
+service WalletService {
+  rpc DeriveDepositAddress(DeriveDepositAddressRequest) returns (DeriveDepositAddressResponse);
+  rpc ResolveAddress(ResolveAddressRequest) returns (ResolveAddressResponse);
+}

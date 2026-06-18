@@ -1,0 +1,197 @@
+# Crypto Rails
+
+**An event-driven crypto custody & settlement platform that bridges a synchronous
+Go banking core with asynchronous blockchains.**
+
+> Reference architecture for the kind of system a neobank needs to let users
+> hold, receive, and send crypto safely at scale — sitting at the intersection
+> of a fiat core-banking ledger, crypto rails, and multiple blockchains.
+> Polyglot (Go · TypeScript · Solidity), fully documented, and runnable locally.
+
+<p align="center"><em>
+Go double-entry ledger · Kafka event backbone · reorg-safe EVM+UTXO indexing ·
+MPC/HSM tiered custody · saga orchestration · gRPC/Protobuf contracts ·
+12 ADRs · 9 architecture docs
+</em></p>
+
+---
+
+## The core problem
+
+Banking is **synchronous and strongly consistent** — a money movement is an ACID
+transaction that either commits or doesn't, and the balance is authoritative the
+instant it returns. Blockchains are **asynchronous and only probabilistically
+final** — a transfer is "done" only after enough confirmations, and a reorg can
+un-happen it. Crypto Rails is the orchestration layer that lets these two worlds
+cooperate without either corrupting the other.
+
+**Guiding rule:** the **ledger** (synchronous, Go) is the source of truth for
+*value*; the **chain** (asynchronous, observed in TypeScript) is the source of
+truth for *facts*. Events flow chain → orchestrator → ledger, and value never
+moves on a single unconfirmed signal.
+
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+  subgraph chains["Blockchains"]
+    EVM[(EVM<br/>ETH·BSC·Polygon)]
+    UTXO[(UTXO<br/>BTC·LTC)]
+  end
+  NG[node-gateway<br/>self-host + provider failover]
+  subgraph async["Async world · TypeScript"]
+    IDX[chain-indexer]
+    ORCH[crypto-orchestrator<br/>sagas]
+    GAS[gas-oracle]
+    WAL[wallet]
+  end
+  SIGN[signing-service<br/>MPC · HSM · policy]
+  LED[ledger-core<br/>double-entry ACID · Go]
+  BUS{{Kafka backbone}}
+  PG[(PostgreSQL)]
+  RD[(Redis)]
+  LAKE[(Data lake)]
+
+  EVM & UTXO <--> NG --> IDX
+  IDX -- deposits / reorgs --> BUS --> ORCH
+  ORCH -- gRPC --> LED
+  ORCH -- gRPC --> SIGN
+  ORCH -- HTTP --> GAS
+  IDX <--> WAL
+  SIGN -- signed tx --> NG
+  LED --> PG
+  IDX <--> RD
+  LED -- outbox CDC --> BUS -- ledger.posting.recorded --> LAKE
+```
+
+Full context/container diagrams and the two core flows (deposit, withdrawal saga)
+are in **[`docs/architecture/00-overview.md`](docs/architecture/00-overview.md)**.
+
+## Services
+
+| Service | Lang | Posture | Responsibility |
+|---|---|---|---|
+| [`ledger-core`](services/ledger-core) | Go | sync gRPC | Immutable double-entry ledger; the value source of truth |
+| [`signing-service`](services/signing-service) | TS | sync gRPC + async | Key custody (MPC/HSM), policy engine, hot/warm/cold tiers |
+| [`wallet`](services/wallet) | TS | sync gRPC | Address derivation (xpub, no keys), address→user resolution |
+| [`crypto-orchestrator`](services/crypto-orchestrator) | TS | async Kafka | Deposit/withdrawal **sagas**; bridges events ↔ ledger gRPC |
+| [`chain-indexer`](services/chain-indexer) | TS | async Kafka | EVM+UTXO ingestion: reorgs, confirmations, dropped tx |
+| [`node-gateway`](services/node-gateway) | TS | sync RPC | Self-hosted node pool + Infura/Alchemy/QuickNode failover |
+| [`gas-oracle`](services/gas-oracle) | TS | sync HTTP | EIP-1559 fee estimation + UTXO coin selection |
+
+Backbone: **Redpanda/MSK** (Kafka API) · **PostgreSQL** (immutable ledger) ·
+**Redis** (hot state) · **Solidity** contracts ([`contracts/`](contracts)).
+
+## How this maps to the role (scope coverage)
+
+Every responsibility and requirement maps to a concrete, reviewable artifact:
+
+| Scope item | Where it lives |
+|---|---|
+| Event-driven bridge: sync fiat ↔ async chains | [`crypto-orchestrator`](services/crypto-orchestrator) sagas + Kafka [event registry](packages/events/src/topics.ts) + [ADR-0001](docs/adr/0001-event-driven-architecture.md) |
+| Documentation (capabilities→processes→objects→services→events→data lake) | [`docs/architecture/01`–`06`](docs/architecture) |
+| Architectural Decision Records | [12 ADRs](docs/adr) |
+| High-load: batching, gas estimation, UTXO management | [`gas-oracle`](services/gas-oracle) · orchestrator batcher · [ADR-0009](docs/adr/0009-transaction-batching-and-throughput.md) · [`09-high-load.md`](docs/architecture/09-high-load.md) |
+| Node infra: self-hosted vs RPC, 99.99% uptime | [`node-gateway`](services/node-gateway) · [`07-node-infrastructure.md`](docs/architecture/07-node-infrastructure.md) · [ADR-0004](docs/adr/0004-self-hosted-vs-managed-rpc.md) |
+| Cross-team gRPC/Protobuf contracts | [`proto/`](proto) + [buf](buf.yaml) governance · [ADR-0008](docs/adr/0008-grpc-protobuf-contracts.md) |
+| Security: hot/warm/cold, MPC/HSM, signing fail-safes | [`signing-service`](services/signing-service) · [`08-security-wallets.md`](docs/architecture/08-security-wallets.md) · [ADR-0002/0003/0011](docs/adr) |
+| Chain reorgs, dropped tx, gas spikes | [`chain-indexer`](services/chain-indexer) reorg engine · [ADR-0006](docs/adr/0006-reorg-and-finality-handling.md) |
+| PostgreSQL immutable ledger + ACID; Redis state | [`ledger-core`](services/ledger-core) · [`deploy/postgres/init.sql`](deploy/postgres/init.sql) · [ADR-0005/0010](docs/adr) |
+| EVM + UTXO mechanics (finality, mempool) | [`chain-indexer`](services/chain-indexer) adapters + per-asset finality table |
+| MPC / HSM custody | [`signing-service`](services/signing-service) MPC (threshold ECDSA) + HSM backends |
+| Solidity literacy (ERC-20 / ERC-721) | [`contracts/`](contracts): ERC-20+permit, ERC-721, CREATE2 deposit forwarder, batch disburser |
+| Node.js internals / event loop under load | [`09-high-load.md`](docs/architecture/09-high-load.md) (event-loop discipline, worker threads for crypto, backpressure) |
+| Golang concurrency + gRPC interfaces | [`ledger-core`](services/ledger-core) (goroutine-safe ledger, gRPC contract) |
+
+## Quickstart
+
+```bash
+# 0. Prereqs: Docker, Go 1.25, Node 22, (optional) buf, solc, foundry
+make help            # list everything
+
+# 1. Generate gRPC stubs for Go + TS from the proto contracts
+make proto
+
+# 2. Bring up the full local stack (Redpanda, Postgres, Redis, all services)
+make up
+make seed            # create Kafka topics + seed treasury accounts
+
+# 3. Watch value cross chain -> ledger -> chain
+make e2e             # narrated deposit + withdrawal walkthrough
+
+# Kafka console at http://localhost:8080
+```
+
+Per-language inner loop:
+
+```bash
+make go-build go-test        # Go ledger-core (double-entry, idempotency, race)
+make ts-typecheck            # all TypeScript services
+make contracts-build         # compile Solidity with solc
+make proto-lint              # lint + breaking-change check the contracts
+```
+
+## Repository layout
+
+```
+proto/                gRPC/Protobuf contracts (the cross-team API surface)
+packages/events/      Kafka event registry: envelope, topics, payload schemas
+services/
+  ledger-core/        Go — immutable double-entry ACID ledger
+  crypto-orchestrator/ TS — deposit & withdrawal sagas
+  chain-indexer/      TS — reorg-safe EVM + UTXO ingestion
+  node-gateway/       TS — RPC failover (self-host + managed providers)
+  signing-service/    TS — MPC/HSM custody + policy engine
+  gas-oracle/         TS — EIP-1559 + UTXO coin selection
+  wallet/             TS — address derivation & resolution
+contracts/            Solidity — ERC-20/721, deposit forwarder, batch disburser
+docs/architecture/    00-overview … 09-high-load (+ diagrams)
+docs/adr/             12 Architecture Decision Records
+deploy/               docker-compose, Postgres schema
+scripts/              seed + e2e walkthrough
+```
+
+## Documentation
+
+- **Architecture** — [`docs/architecture/`](docs/architecture): system overview,
+  business capabilities, processes, domain objects, microservices, event
+  processing, data lake, node infrastructure, security/wallets, high-load.
+- **Decisions** — [`docs/adr/`](docs/adr): why event-driven, custodial-vs-non,
+  MPC-vs-HSM, self-hosted-vs-managed RPC, the ledger model, reorg handling,
+  idempotency/exactly-once, gRPC contracts, batching, Redis state, signing
+  policy, and the polyglot monorepo.
+
+## Design principles (binding across the repo)
+
+1. **Money is never a float** — integer minor units + asset + scale (wei is a
+   decimal string; it overflows `int64`/`float64`).
+2. **At-least-once everywhere** — every state mutation is idempotent on a key
+   derived deterministically from the triggering fact.
+3. **Events are past-tense facts; commands are gRPC** or `*.requested` topics.
+4. **Per-partition ordering is the only ordering** — topics keyed by the entity
+   whose order matters (usually `userId`).
+5. **The signer owns keys *and* policy** — compromise of orchestration ≠ ability
+   to withdraw.
+6. **Finality is per-asset config**, not a global constant.
+
+## Verification status
+
+| Component | Tooling | Status |
+|---|---|---|
+| `ledger-core` | `go build` · `go test -race` | ✅ green, zero third-party deps |
+| Solidity contracts | `solc 0.8.35` · `forge test` | ✅ compiles · 7/7 tests pass |
+| TS services | `tsc` (strict) · `vitest` | ✅ typecheck clean · pure cores executed green |
+| Proto contracts | `buf lint` | ✅ |
+
+> **Showcase note on offline stubs.** The repo is built to compile and test with
+> **no network access**, so a few production integrations are represented by
+> clearly-commented stand-ins behind the *real* interfaces: gRPC transports use
+> generated stubs in CI (`make proto`) but hand-written mirrors offline; the MPC
+> signer performs genuine threshold-ECDSA share math but the cluster is
+> in-process; wallet address derivation uses the real BIP44 paths with a
+> deterministic curve stand-in. Every such boundary is marked in code and named
+> in the relevant README/ADR. The architecture, contracts, and logic are real.
+
+## License
+
+MIT — this is a portfolio / reference project.

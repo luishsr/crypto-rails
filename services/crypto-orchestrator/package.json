@@ -1,0 +1,32 @@
+{
+  "name": "@crypto-rails/crypto-orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "High-throughput saga engine bridging the async event world to the synchronous ledger/signer over gRPC: deposit + withdrawal sagas, reorg-aware compensations, and outbound transaction batching with backpressure.",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start": "node dist/src/index.js"
+  },
+  "dependencies": {
+    "@crypto-rails/events": "*",
+    "ioredis": "^5.4.1",
+    "kafkajs": "^2.2.4",
+    "ulid": "^2.3.0",
+    "viem": "^2.21.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.5.0",
+    "typescript": "^5.5.4",
+    "vitest": "^2.0.5"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

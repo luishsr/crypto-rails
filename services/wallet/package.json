@@ -1,0 +1,22 @@
+{
+  "name": "@crypto-rails/wallet",
+  "version": "0.1.0",
+  "description": "Address lifecycle: deterministic deposit-address derivation (xpub, no private keys) and high-RPS address->user resolution.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@crypto-rails/events": "*",
+    "ioredis": "^5.4.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4",
+    "vitest": "^2.0.5",
+    "@types/node": "^22.5.0"
+  }
+}

@@ -1,0 +1,22 @@
+version: v2
+# Code generation for BOTH consumers of the contract:
+#  - Go (ledger-core, the core-banking team's stack)
+#  - TypeScript (the crypto orchestration services)
+# This is the literal artifact behind the "strictly defined gRPC/Protobuf
+# contracts across teams" responsibility.
+plugins:
+  # ----- Go -----
+  - remote: buf.build/protocolbuffers/go
+    out: services/ledger-core/gen
+    opt: paths=source_relative
+  - remote: buf.build/grpc/go
+    out: services/ledger-core/gen
+    opt: paths=source_relative
+
+  # ----- TypeScript (connect-es / protobuf-es) -----
+  - remote: buf.build/bufbuild/es
+    out: packages/proto-gen/src
+    opt: target=ts
+  - remote: buf.build/connectrpc/es
+    out: packages/proto-gen/src
+    opt: target=ts

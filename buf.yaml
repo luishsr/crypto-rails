@@ -1,0 +1,11 @@
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+  except:
+    - PACKAGE_VERSION_SUFFIX # we use cryptorails.<svc>.v1 which buf already accepts
+breaking:
+  use:
+    - FILE # protect cross-team consumers: no breaking changes within a major version

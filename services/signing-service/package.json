@@ -1,0 +1,31 @@
+{
+  "name": "@crypto-rails/signing-service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The custody boundary: the ONLY component permitted to produce signatures over custodied value. Owns MPC shares + HSM keys, enforces the hot/warm/cold tier model and a data-driven policy engine (caps, velocity, allowlist, dual-control, fat-finger & gas-spike guards), and brokers the async human-quorum approval workflow.",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start": "node dist/src/index.js"
+  },
+  "dependencies": {
+    "@crypto-rails/events": "*",
+    "ioredis": "^5.4.1",
+    "kafkajs": "^2.2.4",
+    "ulid": "^2.3.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.5.0",
+    "typescript": "^5.5.4",
+    "vitest": "^2.0.5"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

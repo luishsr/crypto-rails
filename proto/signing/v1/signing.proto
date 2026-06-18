@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+// The Signing Service is the ONLY component permitted to produce signatures over
+// transactions that move custodied value. It is deliberately isolated (own
+// network segment, own deploy cadence, own on-call) so that a compromise of the
+// orchestration layer cannot directly mint withdrawals. Callers express INTENT;
+// the signing service enforces POLICY and owns the keys (MPC shares / HSM).
+package cryptorails.signing.v1;
+
+option go_package = "github.com/soaresluis/crypto-rails/services/signing-service/gen/signing/v1;signingv1";
+
+// Custody tier of the key being requested. Latency, blast-radius and approval
+// requirements differ sharply per tier — see docs/architecture/08-security-wallets.md.
+enum KeyTier {
+  KEY_TIER_UNSPECIFIED = 0;
+  KEY_TIER_HOT = 1;    // online MPC, automated policy, small per-tx & daily caps
+  KEY_TIER_WARM = 2;   // online MPC but quorum of approvers + higher caps
+  KEY_TIER_COLD = 3;   // air-gapped HSM, human dual-control, manual ceremony
+}
+
+enum ChainFamily {
+  CHAIN_FAMILY_UNSPECIFIED = 0;
+  CHAIN_FAMILY_EVM = 1;     // secp256k1, RLP/EIP-1559 typed txns
+  CHAIN_FAMILY_UTXO = 2;    // secp256k1, per-input sighash (BTC/LTC)
+}
+
+// A fully-formed, unsigned transaction plus the business context the policy
+// engine needs to authorize it. We pass `unsigned_payload` (the exact bytes to
+// be signed) so the signer is chain-agnostic, AND structured fields so policy
+// can reason about destination/amount without re-decoding raw payloads.
+message SignRequest {
+  string idempotency_key = 1;       // saga id; replay returns the same signature
+  KeyTier tier = 2;
+  ChainFamily family = 3;
+  string chain = 4;                 // "ethereum","polygon","bitcoin", ...
+  string from_address = 5;
+  string to_address = 6;
+  string amount_minor = 7;          // for policy caps + fat-finger checks
+  string asset = 8;
+  string max_fee_minor = 9;         // gas-spike guard: signer rejects if exceeded
+  repeated bytes sighashes = 10;    // one per UTXO input; EVM sends exactly one
+  bytes unsigned_tx = 11;           // full serialized unsigned txn (for audit log)
+  map<string, string> context = 12; // user_id, geo, device, risk_score for policy
+}
+
+message Signature {
+  bytes r = 1;
+  bytes s = 2;
+  uint32 v = 3;       // recovery id (EVM); 0 for UTXO inputs
+  uint32 input_index = 4;
+}
+
+message SignResponse {
+  repeated Signature signatures = 1;  // one per sighash, in order
+  string approval_id = 2;             // audit handle into the approvals log
+}
+
+// Policy is data, not code: it can be tuned without redeploying the signer.
+// The active policy set is itself an immutable, signed artifact (see ADR-0011).
+message Policy {
+  string asset = 1;
+  KeyTier tier = 2;
+  string max_per_tx_minor = 3;
+  string max_daily_minor = 4;
+  uint32 required_approvals = 5;      // dual-control: >=2 for warm, ceremony for cold
+  repeated string destination_allowlist = 6; // empty = any (user withdrawals)
+  bool require_allowlist = 7;
+}
+
+message AsyncRequestRef { string approval_id = 1; KeyTier tier = 2; }
+
+service SigningService {
+  // Synchronous path: only succeeds for HOT tier within automated policy.
+  // For WARM/COLD it returns FAILED_PRECONDITION with an approval_id that the
+  // caller polls / awaits via Kafka `signing.approval.granted`.
+  rpc Sign(SignRequest) returns (SignResponse);
+
+  // Queue a request that needs human quorum; resolution arrives over Kafka.
+  rpc RequestApproval(SignRequest) returns (AsyncRequestRef);
+
+  rpc GetPolicy(GetPolicyRequest) returns (Policy);
+}
+
+message GetPolicyRequest { string asset = 1; KeyTier tier = 2; }

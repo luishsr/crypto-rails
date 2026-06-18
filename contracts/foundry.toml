@@ -1,0 +1,13 @@
+# Foundry config for the Crypto Rails contracts.
+#
+# We pin to the system solc (0.8.35, installed) and write tests WITHOUT forge-std
+# so the suite runs fully offline (no svm download, no remappings). Run with:
+#   forge test --use $(which solc)
+# or simply `forge test` if your environment already resolves solc 0.8.35.
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = []
+optimizer = true
+optimizer_runs = 200
