@@ -5,6 +5,7 @@ import {
   DepositDetected,
   DepositConfirmed,
   ReorgDetected,
+  WithdrawalConfirmed,
   WithdrawalFailed,
   type Envelope,
 } from "@crypto-rails/events";
@@ -106,6 +107,23 @@ export class EventPublisher {
     };
     ReorgDetected.parse(evt);
     await this.send(TOPICS.CHAIN_REORG_DETECTED.name, payload.chain, evt);
+  }
+
+  async withdrawalConfirmed(
+    payload: z.infer<typeof WithdrawalConfirmed>["payload"],
+    meta: { idempotencyKey: string; traceId: string; occurredAt: string },
+  ): Promise<void> {
+    const evt = {
+      ...this.envelope({
+        eventType: TOPICS.WITHDRAWAL_CONFIRMED.name,
+        partitionKey: payload.userId,
+        ...meta,
+      }),
+      eventType: TOPICS.WITHDRAWAL_CONFIRMED.name as "withdrawal.confirmed",
+      payload,
+    };
+    WithdrawalConfirmed.parse(evt);
+    await this.send(TOPICS.WITHDRAWAL_CONFIRMED.name, payload.userId, evt);
   }
 
   async withdrawalFailed(

@@ -71,5 +71,12 @@ export const CHAIN_CONFIGS: Record<string, ChainConfig> = {
 export function chainConfig(chain: string): ChainConfig {
   const cfg = CHAIN_CONFIGS[chain];
   if (!cfg) throw new Error(`no finality config for chain "${chain}"`);
+  // Local devnet override: FINALITY_<CHAIN> lets the demo confirm in seconds on
+  // anvil instead of waiting the production depth (ethereum=12). Production never
+  // sets these — the table above is the real, deliberate policy.
+  const override = process.env[`FINALITY_${chain.toUpperCase()}`];
+  if (override && Number.isInteger(Number(override)) && Number(override) > 0) {
+    return { ...cfg, requiredConfirmations: Number(override) };
+  }
   return cfg;
 }

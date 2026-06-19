@@ -73,11 +73,20 @@ const GAS_CEILING: Record<string, string> = {
 /** A small panel of authorised operators for the local demo (prod: IdP + HW tokens). */
 const OPERATORS = ["ops-alice", "ops-bob", "ops-carol", "ops-dave"];
 
+/**
+ * DEMO ONLY: the well-known Anvil account #0 private key. When SIGNING_HOT_KEY is
+ * unset we seed the HOT omnibus MPC key from it, so the on-chain `from` address is
+ * the pre-funded devnet account 0xf39Fd6…92266 and withdrawals actually broadcast.
+ * In production no scalar is ever provided — the key only exists as MPC shares.
+ */
+const ANVIL_ACCOUNT0_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+
 function buildService(): SigningService {
   const clock = systemClock;
+  const hotKey = process.env.SIGNING_HOT_KEY ?? ANVIL_ACCOUNT0_KEY;
   // hot + warm share the online MPC cluster (different key ids); cold is the HSM.
   const signers: Record<KeyTier, CustodySigner> = {
-    hot: new MpcSigner("hot-omnibus", { n: 5, t: 3 }),
+    hot: new MpcSigner("hot-omnibus", { n: 5, t: 3 }, hotKey),
     warm: new MpcSigner("warm-omnibus", { n: 7, t: 5 }),
     cold: new HsmSigner("cold-omnibus"),
   };

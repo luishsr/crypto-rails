@@ -44,7 +44,11 @@ func NewService(store Store, opts ...Option) *Service {
 // out-of-band concern).
 func (s *Service) ProvisionUserAccount(ctx context.Context, ownerID, asset string, scale uint32) (Account, error) {
 	a := Account{
-		ID:        newID("acct"),
+		// Deterministic id "acct:<owner>:<asset>" so provisioning is idempotent and
+		// callers (orchestrator, wallet) can address the account WITHOUT a lookup
+		// table — the same property the sys:/pending: companions rely on. This is
+		// the convention the crypto-orchestrator's AccountResolver derives.
+		ID:        userAccountID(ownerID, asset),
 		Type:      AccountTypeUserWallet,
 		OwnerID:   ownerID,
 		Asset:     asset,
@@ -52,6 +56,12 @@ func (s *Service) ProvisionUserAccount(ctx context.Context, ownerID, asset strin
 		CreatedAt: s.now().UTC(),
 	}
 	return s.store.EnsureAccount(ctx, a)
+}
+
+// userAccountID is the deterministic id of a customer's spendable wallet for one
+// asset, e.g. "acct:user_01:ETH".
+func userAccountID(ownerID, asset string) string {
+	return fmt.Sprintf("acct:%s:%s", ownerID, asset)
 }
 
 // systemAccountID returns the deterministic id of a treasury/system account for
@@ -170,6 +180,24 @@ func (s *Service) validatePostings(ctx context.Context, postings []Posting) erro
 // non-system account still fails validation as ErrAccountNotFound.
 func (s *Service) ensureReferencedSystemAccounts(ctx context.Context, postings []Posting) error {
 	for _, p := range postings {
+		// "pending:<userAccountId>" — the per-user incoming companion the deposit
+		// saga credits on "detected" and drains on "confirmed". It is a ledger-owned
+		// companion (like sys: accounts), so we create it on first reference,
+		// mirroring the leg's asset/scale. GetBalance reads it as pending_incoming.
+		if strings.HasPrefix(p.AccountID, "pending:") {
+			if _, err := s.store.EnsureAccount(ctx, Account{
+				ID:        p.AccountID,
+				Type:      AccountTypeInFlight,
+				OwnerID:   "TREASURY",
+				Asset:     p.Amount.Asset(),
+				Scale:     p.Amount.Scale(),
+				CreatedAt: s.now().UTC(),
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+
 		const prefix = "sys:"
 		if !strings.HasPrefix(p.AccountID, prefix) {
 			continue

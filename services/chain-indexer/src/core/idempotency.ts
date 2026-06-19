@@ -35,3 +35,11 @@ export function reorgKey(chain: string, newTipHash: string, depth: number): stri
 export function withdrawalFailedKey(chain: string, txHash: string, reason: string): string {
   return `${chain}:withdrawal-failed:${reason}:${txHash}`;
 }
+
+/**
+ * Withdrawal success key: (chain, txHash). The confirmer may re-emit on restart;
+ * this key makes the ledger CommitReservation idempotent for the same on-chain tx.
+ */
+export function withdrawalConfirmedKey(chain: string, txHash: string): string {
+  return `${chain}:withdrawal-confirmed:${txHash}`;
+}

@@ -3,7 +3,7 @@
 # running, end-to-end local stack with two commands (make proto && make up).
 
 .DEFAULT_GOAL := help
-.PHONY: help proto proto-lint go-build go-test ts-build ts-typecheck contracts-build contracts-test up down seed e2e lint
+.PHONY: help proto proto-lint go-build go-test ts-build ts-typecheck contracts-build contracts-test up down seed demo logs lint
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -35,17 +35,21 @@ contracts-build: ## Compile the Solidity contracts with solc
 contracts-test: ## Run the Solidity test suite
 	cd contracts && forge test 2>/dev/null || echo "install foundry (forge) to run contract tests"
 
-up: ## Start the full local stack (redpanda, postgres, redis, services)
+up: ## Build & start the full local stack (anvil, redpanda, postgres, redis, all services)
 	docker compose -f deploy/docker-compose.yml up -d --build
+	@echo "stack starting — watch with 'make logs'; run 'make demo' once healthy"
 
-down: ## Tear down the local stack
+down: ## Tear down the local stack (and volumes)
 	docker compose -f deploy/docker-compose.yml down -v
 
-seed: ## Create Kafka topics, run DB migrations, seed accounts
+seed: ## Create the Kafka topics (optional; Redpanda also auto-creates them)
 	./scripts/seed.sh
 
-e2e: ## Run the end-to-end deposit + withdrawal walkthrough
-	./scripts/e2e-walkthrough.sh
+demo: ## Run the real on-chain deposit + withdrawal walkthrough against the live stack
+	node scripts/demo.mjs
+
+logs: ## Tail logs from all services
+	docker compose -f deploy/docker-compose.yml logs -f --tail=50
 
 lint: proto-lint ## Run all linters
 	npm run lint

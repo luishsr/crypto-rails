@@ -111,24 +111,44 @@ Every responsibility and requirement maps to a concrete, reviewable artifact:
 | Node.js internals / event loop under load | [`09-high-load.md`](docs/architecture/09-high-load.md) (event-loop discipline, worker threads for crypto, backpressure) |
 | Golang concurrency + gRPC interfaces | [`ledger-core`](services/ledger-core) (goroutine-safe ledger, gRPC contract) |
 
-## Quickstart
+## Run it (real end-to-end, on a local EVM devnet)
+
+The stack is **fully runnable**. `make up` builds and starts everything —
+including a local Ethereum devnet (Foundry **anvil**) — and `make demo` drives a
+**real on-chain deposit and a real signed withdrawal** through the live services.
 
 ```bash
-# 0. Prereqs: Docker, Go 1.25, Node 22, (optional) buf, solc, foundry
-make help            # list everything
+# Prereqs: Docker + Node 20/22. (Go 1.25 / solc / buf only for the inner-loop targets.)
+npm install          # deps for the demo driver
+make up              # build + start anvil, Redpanda, Postgres, Redis, all 8 services
+make demo            # real deposit + withdrawal walkthrough (see below)
 
-# 1. Generate gRPC stubs for Go + TS from the proto contracts
-make proto
-
-# 2. Bring up the full local stack (Redpanda, Postgres, Redis, all services)
-make up
-make seed            # create Kafka topics + seed treasury accounts
-
-# 3. Watch value cross chain -> ledger -> chain
-make e2e             # narrated deposit + withdrawal walkthrough
-
-# Kafka console at http://localhost:8080
+make logs            # tail all services   ·   http://localhost:8080  (Kafka console)
+make down            # tear everything down
 ```
+
+What `make demo` does, all against the live stack:
+
+```
+[1] Provision the user's ledger wallet          acct:user_xxx:ETH
+[2] Derive a per-user deposit address            wallet xpub, m/44'/60'/0'/0/n
+[3] Send a REAL 1 ETH deposit on anvil           tx mined on chain
+[4] Indexer detects → orchestrator credits       ledger available = 1 ETH
+[5] Request a 0.4 ETH withdrawal                  publish withdrawal.requested
+[6] reserve → sign (hot MPC) → broadcast → commit signed by the omnibus hot key
+[7] Verify                                        recipient +0.4 ETH on-chain;
+                                                  ledger available = 0.59998 ETH
+```
+
+The withdrawal is signed by the signing-service's **threshold-ECDSA hot key** and
+the broadcast transaction **recovers to the omnibus hot address on-chain** — the
+custody → signing → settlement path is genuine, not mocked. UTXO chains remain
+covered by unit tests; the live demo path is EVM.
+
+> **Devnet shortcuts** (clearly marked, demo-only): finality is lowered to 2
+> confirmations (`FINALITY_ETHEREUM`) so the flow completes in seconds, and the
+> hot MPC key is seeded from anvil's funded account #0 (`SIGNING_HOT_KEY`) so
+> withdrawals come from a funded, recoverable address. Production sets neither.
 
 Per-language inner loop:
 
@@ -186,6 +206,7 @@ scripts/              seed + e2e walkthrough
 
 | Component | Tooling | Status |
 |---|---|---|
+| **End-to-end stack** | `make up && make demo` | ✅ real on-chain deposit + signed withdrawal, ledger balanced |
 | `ledger-core` | `go build` · `go test -race` | ✅ green, zero third-party deps |
 | Solidity contracts | `solc 0.8.35` · `forge test` | ✅ compiles · 7/7 tests pass |
 | TS services | `tsc` (strict) · `vitest` | ✅ typecheck clean · pure cores executed green |

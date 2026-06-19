@@ -1,4 +1,4 @@
-import Redis from "ioredis";
+import { Redis } from "ioredis";
 import { FeeOracle } from "./io/feeOracle.js";
 import { HttpGatewayClient } from "./io/gateway.js";
 import { RedisCache } from "./io/cache.js";

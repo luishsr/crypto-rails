@@ -1,9 +1,11 @@
 import { createPrivateKey, type KeyObject } from "node:crypto";
+import { secp256k1 } from "@noble/curves/secp256k1";
 import type { ChainFamily, Signature } from "../grpc/signing.js";
 import {
   splitSecret,
   reconstructSecret,
   bigintToBytes,
+  bytesToBigint,
   type Share,
 } from "../core/secp256k1.js";
 import {
@@ -57,16 +59,32 @@ export class MpcSigner implements CustodySigner {
   constructor(
     readonly keyId: string,
     config: MpcConfig = { n: 5, t: 3 },
+    /**
+     * Optional fixed 32-byte private scalar (hex). In the local demo the HOT
+     * omnibus key is seeded from a known funded devnet account so the on-chain
+     * `from` address is funded and the signature recovers to it. In production no
+     * scalar is ever supplied: the key only ever exists as distributed shares.
+     */
+    fixedPrivateKeyHex?: string,
   ) {
     // --- Distributed key generation (simulated) ---
-    // Generate the keypair, then immediately split the scalar into shares. In a
+    // Generate (or accept) the scalar, then immediately split it into shares. In a
     // real DKG the scalar is NEVER assembled on one machine; each node derives its
     // own share from a multi-party protocol. We split here to seed the demo.
-    const key = generateSecp256k1Key();
-    this.x = key.x;
-    this.y = key.y;
+    let scalar: bigint;
+    if (fixedPrivateKeyHex) {
+      scalar = bytesToBigint(Buffer.from(fixedPrivateKeyHex.replace(/^0x/, ""), "hex"));
+      const pub = secp256k1.getPublicKey(bigintToBytes(scalar, 32), false); // 0x04|X|Y
+      this.x = Buffer.from(pub.subarray(1, 33)).toString("base64url");
+      this.y = Buffer.from(pub.subarray(33, 65)).toString("base64url");
+    } else {
+      const key = generateSecp256k1Key();
+      this.x = key.x;
+      this.y = key.y;
+      scalar = key.scalar;
+    }
     this.t = config.t;
-    const shares = splitSecret(key.scalar, config.n, config.t);
+    const shares = splitSecret(scalar, config.n, config.t);
     this.nodes = shares.map((share, i) => ({ nodeId: `mpc-node-${i + 1}`, share }));
     // The full scalar `key.scalar` and `key.privateKey` go out of scope here and
     // are never retained on the instance — only the shares survive.
@@ -83,16 +101,31 @@ export class MpcSigner implements CustodySigner {
    */
   sign(sighashes: Uint8Array[], family: ChainFamily): Signature[] {
     const committee = this.selectCommittee();
-    const ephemeralKey = this.reconstructKeyFromCommittee(committee);
-    try {
-      return sighashes.map((digest, i) =>
-        toSignature(ecdsaSignDigest(ephemeralKey, digest, family), i),
-      );
-    } finally {
-      // Best-effort: drop the reference to the reconstructed key ASAP. (JS gives us
-      // no guaranteed zeroisation of KeyObject memory — a real signer keeps the key
-      // in an HSM/enclave and never lets it reach managed heap. Documented limit.)
+
+    // EVM path: produce a REAL, broadcastable signature. The committee
+    // reconstructs the scalar (t-of-n), then we sign the 32-byte sighash DIRECTLY
+    // (no inner hash) with a recovery id — exactly what eth_sendRawTransaction
+    // needs to recover the sender. `v` carries yParity (0/1); s is low-s (EIP-2).
+    if (family === "evm") {
+      const scalar = reconstructSecret(committee.map((node) => node.share));
+      const d = bigintToBytes(scalar, 32);
+      return sighashes.map((digest, i) => {
+        const sig = secp256k1.sign(digest, d, { lowS: true });
+        return {
+          r: bigintToBytes(sig.r, 32),
+          s: bigintToBytes(sig.s, 32),
+          v: sig.recovery,
+          inputIndex: i,
+        };
+      });
     }
+
+    // UTXO path keeps the documented Node-crypto shortcut (signs SHA-256(sighash));
+    // the share/threshold story is identical, only the preimage differs.
+    const ephemeralKey = this.reconstructKeyFromCommittee(committee);
+    return sighashes.map((digest, i) =>
+      toSignature(ecdsaSignDigest(ephemeralKey, digest, family), i),
+    );
   }
 
   /** Choose a quorum of `t` nodes to participate in the ceremony. */

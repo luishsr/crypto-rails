@@ -73,13 +73,25 @@ export class HttpWalletService implements WalletService {
   constructor(private readonly baseUrl: string) {}
 
   async resolveAddress(chain: string, address: string): Promise<AddressResolution> {
-    const res = await fetch(`${this.baseUrl}/wallet.v1.WalletService/ResolveAddress`, {
+    // wallet service exposes the REST route POST /v1/resolve and returns proto-JSON
+    // camelCase: { userId, asset, kind } where kind is a STRING ("deposit" |
+    // "hot" | "cold" | "unspecified"). userId === "" means "not ours". (The real
+    // gRPC client is a constructor swap; the message shape is identical.)
+    const res = await fetch(`${this.baseUrl}/v1/resolve`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ chain, address }),
     });
     if (!res.ok) throw new Error(`ResolveAddress failed: ${res.status}`);
-    const body = (await res.json()) as { user_id?: string; asset?: string; kind?: number };
-    return { userId: body.user_id ?? "", asset: body.asset ?? "", kind: body.kind ?? 0 };
+    const body = (await res.json()) as { userId?: string; asset?: string; kind?: string };
+    return { userId: body.userId ?? "", asset: body.asset ?? "", kind: KIND_VALUE[body.kind ?? ""] ?? 0 };
   }
+}
+
+/** Map the wallet service's AddressKind string back to the proto enum ordinal. */
+const KIND_VALUE: Record<string, number> = {
+  unspecified: 0,
+  deposit: 1,
+  hot: 2,
+  cold: 3,
 }

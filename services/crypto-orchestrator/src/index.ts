@@ -1,5 +1,5 @@
 import { Kafka, type Consumer, type Producer } from "kafkajs";
-import Redis from "ioredis";
+import { Redis } from "ioredis";
 
 import { WithdrawalSaga } from "./core/withdrawalSaga.js";
 import { DepositSaga } from "./core/depositSaga.js";
@@ -11,6 +11,7 @@ import { ConnectLedgerClient, ConnectSigningClient } from "./grpc/connectClient.
 import { HttpGasOracleClient } from "./io/gasOracle.js";
 import { HttpBroadcaster } from "./io/broadcaster.js";
 import { DefaultTxBuilder } from "./io/txBuilder.js";
+import { EvmTxBuilder } from "./io/evmTxBuilder.js";
 import { EventPublisher } from "./io/publisher.js";
 import { OrchestratorConsumer } from "./io/consumer.js";
 import { systemClock } from "./core/clock.js";
@@ -37,6 +38,7 @@ export * from "./io/pendingCreditStore.js";
 export * from "./io/publisher.js";
 export * from "./io/gasOracle.js";
 export * from "./io/broadcaster.js";
+export * from "./io/evmTxBuilder.js";
 export * from "./io/logger.js";
 
 const log = makeLogger("crypto-orchestrator");
@@ -71,10 +73,22 @@ async function main(): Promise<void> {
     signing: new ConnectSigningClient(signingUrl),
     gas: new HttpGasOracleClient(gasOracleUrl),
     broadcaster: new HttpBroadcaster(gatewayUrl),
-    txBuilder: new DefaultTxBuilder({
-      ethereum: process.env.HOT_ADDRESS_ETHEREUM ?? "0xHOT",
-      bitcoin: process.env.HOT_ADDRESS_BITCOIN ?? "bc1qHOT",
-    }),
+    // EVM withdrawals are built & broadcast for real (viem EIP-1559 + recoverable
+    // sighash); non-EVM chains fall back to the deterministic reference builder.
+    txBuilder: new EvmTxBuilder(
+      {
+        ethereum: {
+          chainId: Number(process.env.EVM_CHAIN_ID_ETHEREUM ?? 31337),
+          rpcUrl: process.env.RPC_URL_ETHEREUM ?? `${gatewayUrl}/rpc/ethereum`,
+          hotAddress:
+            process.env.HOT_ADDRESS_ETHEREUM ?? "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+        },
+      },
+      new DefaultTxBuilder({
+        ethereum: process.env.HOT_ADDRESS_ETHEREUM ?? "0xHOT",
+        bitcoin: process.env.HOT_ADDRESS_BITCOIN ?? "bc1qHOT",
+      }),
+    ),
     resolver: new DeterministicAccountResolver(),
     store: new RedisSagaStore(redis),
     emitter: new EventPublisher(producer, `crypto-orchestrator@${process.pid}`),

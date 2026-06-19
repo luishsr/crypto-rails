@@ -34,15 +34,7 @@ for spec in "${TOPICS[@]}"; do
     || echo "  exists  ${name}"
 done
 
-echo "==> Seeding treasury/omnibus accounts in ledger-core"
-# The ledger auto-provisions sys: accounts on first reference, but we pre-create
-# the omnibus hot/cold + fee accounts so balance queries are warm.
-for acct in '{"type":"OMNIBUS_HOT","owner":"TREASURY","asset":"ETH"}' \
-            '{"type":"OMNIBUS_COLD","owner":"TREASURY","asset":"ETH"}' \
-            '{"type":"FEE_INCOME","owner":"TREASURY","asset":"ETH"}' \
-            '{"type":"OMNIBUS_HOT","owner":"TREASURY","asset":"BTC"}'; do
-  curl -fsS -X POST "http://localhost:50051/v1/accounts" -d "$acct" >/dev/null \
-    && echo "  seeded $acct" || echo "  (ledger-core not reachable; skipping $acct)"
-done
-
-echo "==> Seed complete."
+# Note: the ledger auto-provisions sys:/pending: companion accounts on first
+# reference, and `make demo` provisions the user wallet it needs — so no account
+# seeding step is required here.
+echo "==> Topics ready. Run 'make demo' for the end-to-end walkthrough."

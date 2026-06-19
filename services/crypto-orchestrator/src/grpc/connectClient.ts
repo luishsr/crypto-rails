@@ -15,7 +15,6 @@ import type {
   SignRequest,
   SignResponse,
   AsyncRequestRef,
-  KeyTier,
 } from "./signing.js";
 
 /**
@@ -68,56 +67,71 @@ async function unary<TResp>(baseUrl: string, fqMethod: string, body: unknown): P
   }
   if (res.ok) return (await res.json()) as TResp;
 
+  // Two error shapes are tolerated: the Connect/proto-JSON `{code,message}` and
+  // the ledger/signing HTTP shims' `{error}` body. We also fall back to mapping
+  // the HTTP status when neither is present (e.g. 404 -> UNIMPLEMENTED, 409 ->
+  // FAILED_PRECONDITION) so the saga's retry/compensation policy still applies.
   const errBody = (await res.json().catch(() => ({}))) as {
     code?: string;
     message?: string;
+    error?: string;
     details?: Record<string, string>;
   };
-  const code = CONNECT_CODE[errBody.code ?? ""] ?? GrpcStatus.UNKNOWN;
-  throw new GrpcError(code, errBody.message ?? `RPC ${fqMethod} failed (${res.status})`, errBody.details ?? {});
+  const code =
+    CONNECT_CODE[errBody.code ?? ""] ??
+    STATUS_FOR_HTTP[res.status] ??
+    GrpcStatus.UNKNOWN;
+  const message = errBody.message ?? errBody.error ?? `RPC ${fqMethod} failed (${res.status})`;
+  throw new GrpcError(code, message, errBody.details ?? {});
 }
+
+const STATUS_FOR_HTTP: Record<number, GrpcStatus> = {
+  400: GrpcStatus.INVALID_ARGUMENT,
+  404: GrpcStatus.UNIMPLEMENTED,
+  409: GrpcStatus.FAILED_PRECONDITION,
+  412: GrpcStatus.FAILED_PRECONDITION,
+  429: GrpcStatus.RESOURCE_EXHAUSTED,
+  500: GrpcStatus.INTERNAL,
+  503: GrpcStatus.UNAVAILABLE,
+};
 
 const b64 = (u8: Uint8Array): string => Buffer.from(u8).toString("base64");
 const unb64 = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, "base64"));
 
-const TIER_TO_PROTO: Record<KeyTier, string> = {
-  hot: "KEY_TIER_HOT",
-  warm: "KEY_TIER_WARM",
-  cold: "KEY_TIER_COLD",
-};
-const PROTO_TO_TIER: Record<string, KeyTier> = {
-  KEY_TIER_HOT: "hot",
-  KEY_TIER_WARM: "warm",
-  KEY_TIER_COLD: "cold",
-};
-
 export class ConnectLedgerClient implements LedgerClient {
-  private static readonly SVC = "cryptorails.ledger.v1.LedgerService";
+  // The wire shape (camelCase fields + Money {asset,units,scale}) is identical to
+  // the proto-JSON mapping; only the route framing differs from canonical Connect
+  // (`/pkg.Service/Method`). ledger-core's offline transport exposes these
+  // colon-suffixed REST routes, so we address them directly. Switching to a real
+  // gRPC/Connect server is a one-line path change (see main.go TRANSPORT NOTE).
   constructor(private readonly baseUrl: string) {}
 
   postTransaction(req: PostTransactionRequest): Promise<PostTransactionResponse> {
-    return unary(this.baseUrl, `${ConnectLedgerClient.SVC}/PostTransaction`, req);
+    return unary(this.baseUrl, `v1/transactions:post`, req);
   }
   reserve(req: ReserveRequest): Promise<ReserveResponse> {
-    return unary(this.baseUrl, `${ConnectLedgerClient.SVC}/Reserve`, req);
+    return unary(this.baseUrl, `v1/reservations:reserve`, req);
   }
   commitReservation(req: CommitReservationRequest): Promise<CommitReservationResponse> {
-    return unary(this.baseUrl, `${ConnectLedgerClient.SVC}/CommitReservation`, req);
+    return unary(this.baseUrl, `v1/reservations:commit`, req);
   }
   releaseReservation(req: ReleaseReservationRequest): Promise<ReleaseReservationResponse> {
-    return unary(this.baseUrl, `${ConnectLedgerClient.SVC}/ReleaseReservation`, req);
+    return unary(this.baseUrl, `v1/reservations:release`, req);
   }
 }
 
 export class ConnectSigningClient implements SigningClient {
-  private static readonly SVC = "cryptorails.signing.v1.SigningService";
   constructor(private readonly baseUrl: string) {}
 
+  // signing-service's HTTP shim validates lowercase enums ("hot"/"evm") with zod
+  // and serves /v1/sign + /v1/requestApproval. We send the interface's native
+  // lowercase tiers/families directly (no proto-enum-string transform), and bytes
+  // cross as base64. r/s come back base64; v is the EVM recovery id (yParity).
   private encode(req: SignRequest): unknown {
     return {
       idempotencyKey: req.idempotencyKey,
-      tier: TIER_TO_PROTO[req.tier],
-      family: req.family === "evm" ? "CHAIN_FAMILY_EVM" : "CHAIN_FAMILY_UTXO",
+      tier: req.tier,
+      family: req.family,
       chain: req.chain,
       fromAddress: req.fromAddress,
       toAddress: req.toAddress,
@@ -134,7 +148,7 @@ export class ConnectSigningClient implements SigningClient {
     const raw = await unary<{
       signatures?: { r?: string; s?: string; v?: number; inputIndex?: number }[];
       approvalId?: string;
-    }>(this.baseUrl, `${ConnectSigningClient.SVC}/Sign`, this.encode(req));
+    }>(this.baseUrl, `v1/sign`, this.encode(req));
     return {
       signatures: (raw.signatures ?? []).map((sig) => ({
         r: unb64(sig.r ?? ""),
@@ -149,9 +163,12 @@ export class ConnectSigningClient implements SigningClient {
   async requestApproval(req: SignRequest): Promise<AsyncRequestRef> {
     const raw = await unary<{ approvalId?: string; tier?: string }>(
       this.baseUrl,
-      `${ConnectSigningClient.SVC}/RequestApproval`,
+      `v1/requestApproval`,
       this.encode(req),
     );
-    return { approvalId: raw.approvalId ?? "", tier: PROTO_TO_TIER[raw.tier ?? ""] ?? req.tier };
+    const tier = (raw.tier === "hot" || raw.tier === "warm" || raw.tier === "cold")
+      ? raw.tier
+      : req.tier;
+    return { approvalId: raw.approvalId ?? "", tier };
   }
 }

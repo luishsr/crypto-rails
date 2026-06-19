@@ -1,10 +1,30 @@
-# Full local stack: the async backbone (Redpanda = Kafka API), the synchronous
-# system of record (Postgres), the high-speed state cache (Redis), and every
-# service. Redpanda is used instead of Kafka+ZK for a lighter single-binary dev
-# experience while speaking the identical Kafka protocol the prod MSK cluster does.
+# Full local stack — bridges a local EVM devnet (anvil) to the Go ledger through
+# the async backbone. `make up` builds & starts everything; `make demo` runs a
+# real on-chain deposit + withdrawal through the live services.
+#
+# Port-publishing policy: only what the host-side demo driver / inspector needs
+# is published (anvil, ledger, wallet, redpanda, console). Redis/Postgres stay
+# internal to avoid clashing with anything already on the host's 6379/5432.
 name: crypto-rails
 
+x-anvil-key: &anvilKey "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+
 services:
+  # ---- Local EVM devnet -----------------------------------------------------
+  anvil:
+    image: ghcr.io/foundry-rs/foundry:latest
+    entrypoint: ["anvil"]
+    # --block-time 2 so confirmations accrue over time (the indexer watches them).
+    command: ["--host", "0.0.0.0", "--chain-id", "31337", "--block-time", "2"]
+    ports:
+      - "8545:8545"
+    healthcheck:
+      test: ["CMD-SHELL", "cast block-number --rpc-url http://127.0.0.1:8545 || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # ---- Async backbone (Kafka API) -------------------------------------------
   redpanda:
     image: redpandadata/redpanda:v24.2.4
     command:
@@ -14,7 +34,7 @@ services:
       - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
       - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
     ports:
-      - "19092:19092" # host access for tooling
+      - "19092:19092" # host access for the demo driver / tooling
     healthcheck:
       test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
       interval: 5s
@@ -26,26 +46,19 @@ services:
     environment:
       KAFKA_BROKERS: redpanda:9092
     ports:
-      - "8080:8080" # Kafka topic/consumer-group inspector
+      - "${REDPANDA_CONSOLE_PORT:-8080}:8080" # Kafka topic/consumer-group inspector
     depends_on:
       redpanda:
         condition: service_healthy
 
+  # ---- System of record + hot state -----------------------------------------
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ledger
       POSTGRES_PASSWORD: ledger
       POSTGRES_DB: ledger
-    command:
-      # Tuned for an append-heavy immutable ledger workload.
-      - "postgres"
-      - "-c"
-      - "wal_level=logical" # enable CDC/outbox -> data lake
-      - "-c"
-      - "max_connections=200"
-    ports:
-      - "5432:5432"
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_connections=200"]
     volumes:
       - ./postgres/init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
     healthcheck:
@@ -57,14 +70,13 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 20
 
+  # ---- Go core: the synchronous, immutable double-entry ledger ---------------
   ledger-core:
     build:
       context: ..
@@ -72,28 +84,31 @@ services:
     environment:
       LEDGER_DB_DSN: postgres://ledger:ledger@postgres:5432/ledger?sslmode=disable
       LEDGER_GRPC_ADDR: ":50051"
-      KAFKA_BROKERS: redpanda:9092
     ports:
-      - "50051:50051"
+      - "50051:50051" # published so the demo driver can provision/query balances
     depends_on:
       postgres:
         condition: service_healthy
-      redpanda:
-        condition: service_healthy
 
+  # ---- RPC layer: self-hosted + managed failover (all point at anvil here) ---
   node-gateway:
     build:
       context: ..
       dockerfile: services/node-gateway/Dockerfile
     environment:
-      REDIS_URL: redis://redis:6379
-      # Self-hosted node URLs first, managed providers as ranked fallbacks.
-      EVM_ETHEREUM_RPCS: "http://geth:8545,https://mainnet.infura.io/v3/$${INFURA_KEY},https://eth-mainnet.g.alchemy.com/v2/$${ALCHEMY_KEY}"
-      BTC_RPCS: "http://bitcoind:8332"
+      PORT: "8081"
+      HEALTH_INTERVAL_MS: "2000"
+      ETH_SELF_1: http://anvil:8545
+      ETH_SELF_2: http://anvil:8545
+      ETH_ALCHEMY: http://anvil:8545
+      ETH_INFURA: http://anvil:8545
+      BTC_SELF_1: http://anvil:8545
+      BTC_QUICKNODE: http://anvil:8545
     depends_on:
-      redis:
+      anvil:
         condition: service_healthy
 
+  # ---- Address lifecycle (xpub derivation + resolution) ----------------------
   wallet:
     build:
       context: ..
@@ -101,15 +116,43 @@ services:
     environment:
       WALLET_GRPC_ADDR: ":50054"
       REDIS_URL: redis://redis:6379
-      LEDGER_DB_DSN: postgres://ledger:ledger@postgres:5432/ledger?sslmode=disable
     ports:
-      - "50054:50054"
+      - "50054:50054" # published so the demo driver can derive a deposit address
     depends_on:
       redis:
         condition: service_healthy
-      postgres:
+
+  # ---- Custody boundary: MPC/HSM + policy engine -----------------------------
+  signing-service:
+    build:
+      context: ..
+      dockerfile: services/signing-service/Dockerfile
+    environment:
+      PORT: "50052"
+      KAFKA_BROKERS: redpanda:9092
+      # DEMO: seed the HOT omnibus key from anvil account #0 so signed withdrawals
+      # come from a funded, on-chain-recoverable address. Prod injects nothing.
+      SIGNING_HOT_KEY: *anvilKey
+    depends_on:
+      redpanda:
         condition: service_healthy
 
+  # ---- Fee estimation + UTXO coin selection ----------------------------------
+  gas-oracle:
+    build:
+      context: ..
+      dockerfile: services/gas-oracle/Dockerfile
+    environment:
+      PORT: "8082"
+      NODE_GATEWAY_URL: http://node-gateway:8081
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+      node-gateway:
+        condition: service_started
+
+  # ---- Reorg-safe EVM+UTXO ingestion -----------------------------------------
   chain-indexer:
     build:
       context: ..
@@ -117,53 +160,43 @@ services:
     environment:
       KAFKA_BROKERS: redpanda:9092
       REDIS_URL: redis://redis:6379
-      NODE_GATEWAY_URL: http://node-gateway:8081
-      WALLET_GRPC_ADDR: wallet:50054
+      WALLET_URL: http://wallet:50054
+      RPC_URL_ETHEREUM: http://node-gateway:8081/rpc/ethereum
+      CHAINS: ethereum
+      # Devnet finality: confirm in seconds. Production uses the real table (12).
+      FINALITY_ETHEREUM: "2"
+      POLL_INTERVAL_MS: "1000"
     depends_on:
       redpanda:
         condition: service_healthy
       redis:
         condition: service_healthy
+      node-gateway:
+        condition: service_started
+      wallet:
+        condition: service_started
 
+  # ---- The saga engine: bridges async events to the synchronous ledger -------
   crypto-orchestrator:
     build:
       context: ..
       dockerfile: services/crypto-orchestrator/Dockerfile
     environment:
       KAFKA_BROKERS: redpanda:9092
-      LEDGER_GRPC_ADDR: ledger-core:50051
-      SIGNING_GRPC_ADDR: signing-service:50052
-      GAS_ORACLE_URL: http://gas-oracle:8082
       REDIS_URL: redis://redis:6379
+      LEDGER_URL: http://ledger-core:50051
+      SIGNING_URL: http://signing-service:50052
+      GAS_ORACLE_URL: http://gas-oracle:8082
+      NODE_GATEWAY_URL: http://node-gateway:8081
+      RPC_URL_ETHEREUM: http://node-gateway:8081/rpc/ethereum
+      EVM_CHAIN_ID_ETHEREUM: "31337"
+      HOT_ADDRESS_ETHEREUM: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
     depends_on:
       redpanda:
         condition: service_healthy
       ledger-core:
         condition: service_started
-
-  signing-service:
-    build:
-      context: ..
-      dockerfile: services/signing-service/Dockerfile
-    environment:
-      KAFKA_BROKERS: redpanda:9092
-      SIGNING_GRPC_ADDR: ":50052"
-      # In prod these are MPC node coordinates / HSM PKCS#11 slots, never raw keys.
-      MPC_COORDINATOR_URL: http://mpc-coordinator:9000
-      HSM_PKCS11_MODULE: /usr/lib/softhsm/libsofthsm2.so
-    ports:
-      - "50052:50052"
-    depends_on:
-      redpanda:
-        condition: service_healthy
-
-  gas-oracle:
-    build:
-      context: ..
-      dockerfile: services/gas-oracle/Dockerfile
-    environment:
-      NODE_GATEWAY_URL: http://node-gateway:8081
-      REDIS_URL: redis://redis:6379
-    depends_on:
-      redis:
-        condition: service_healthy
+      signing-service:
+        condition: service_started
+      gas-oracle:
+        condition: service_started

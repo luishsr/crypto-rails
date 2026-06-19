@@ -1,6 +1,7 @@
-import { Kafka, type Producer } from "kafkajs";
-import Redis from "ioredis";
-import { createPublicClient, http } from "viem";
+import { Kafka, type Producer, type Consumer } from "kafkajs";
+import { Redis } from "ioredis";
+import { createPublicClient, http, type PublicClient } from "viem";
+import { TOPICS, WithdrawalBroadcast } from "@crypto-rails/events";
 import { chainConfig } from "./core/finality.js";
 import { ChainIndexer } from "./core/indexer.js";
 import { EvmAdapter, type TokenSpec } from "./adapters/evm.js";
@@ -9,6 +10,7 @@ import type { ChainAdapter } from "./core/types.js";
 import { CursorStore } from "./io/cursor.js";
 import { CachingWalletResolver, HttpWalletService } from "./io/walletResolver.js";
 import { EventPublisher } from "./io/publisher.js";
+import { WithdrawalConfirmer } from "./io/withdrawalConfirmer.js";
 import { PendingDepositStore } from "./io/pendingDeposits.js";
 import { makeLogger } from "./io/logger.js";
 
@@ -39,10 +41,16 @@ function utxoRpc(baseUrl: string): JsonRpcClient {
   };
 }
 
+// node-gateway (:8081) is the RPC endpoint for every chain — it owns failover.
+// Its per-chain JSON-RPC route is /rpc/<chain>; RPC_URL_<CHAIN> overrides it
+// (e.g. to point straight at a node in local dev).
+function rpcUrlFor(chain: string): string {
+  return process.env[`RPC_URL_${chain.toUpperCase()}`] ?? `http://node-gateway:8081/rpc/${chain}`;
+}
+
 function buildAdapter(chain: string): ChainAdapter {
   const cfg = chainConfig(chain);
-  // node-gateway (:8081) is the RPC endpoint for every chain — it owns failover.
-  const rpcUrl = process.env[`RPC_URL_${chain.toUpperCase()}`] ?? "http://node-gateway:8081";
+  const rpcUrl = rpcUrlFor(chain);
 
   if (cfg.family === "evm") {
     const client = createPublicClient({ transport: http(rpcUrl) });
@@ -67,6 +75,40 @@ async function main(): Promise<void> {
 
   const publisher = new EventPublisher(producer, `chain-indexer@${process.pid}`);
   const resolver = new CachingWalletResolver(new HttpWalletService(walletUrl), redis);
+
+  // Withdrawal-confirmation watchers (one per EVM chain). They consume
+  // `withdrawal.broadcast` and emit `withdrawal.confirmed` at finality so the
+  // orchestrator can commit the ledger reservation (Flow 2 success path).
+  const confirmers = new Map<string, WithdrawalConfirmer>();
+  for (const chain of chains) {
+    const cfg = chainConfig(chain);
+    if (cfg.family !== "evm") continue;
+    const client = createPublicClient({ transport: http(rpcUrlFor(chain)) }) as PublicClient;
+    confirmers.set(chain, new WithdrawalConfirmer(client, cfg.requiredConfirmations, publisher, log));
+  }
+
+  if (confirmers.size > 0) {
+    const consumer: Consumer = kafka.consumer({ groupId: "chain-indexer-withdrawals" });
+    await consumer.connect();
+    await consumer.subscribe({ topic: TOPICS.WITHDRAWAL_BROADCAST.name, fromBeginning: false });
+    await consumer.run({
+      eachMessage: async ({ message }) => {
+        if (!message.value) return;
+        const evt = WithdrawalBroadcast.parse(JSON.parse(message.value.toString()));
+        const p = evt.payload;
+        confirmers.get(p.chain)?.track({
+          withdrawalId: p.withdrawalId,
+          userId: p.userId,
+          chain: p.chain,
+          asset: p.asset,
+          scale: p.amount.scale,
+          toAddress: p.toAddress,
+          amount: p.amount,
+          txHash: p.txHash,
+        });
+      },
+    });
+  }
 
   const indexers = await Promise.all(
     chains.map(async (chain) => {
@@ -103,6 +145,7 @@ async function main(): Promise<void> {
       indexers.map(async ({ chain, idx }) => {
         try {
           await idx.tick();
+          await confirmers.get(chain)?.tick();
         } catch (err) {
           log.error("tick failed", { chain, err: String(err) });
         }
