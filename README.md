@@ -181,6 +181,10 @@ scripts/              seed + e2e walkthrough
 
 ## Documentation
 
+- **Start here** — [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): one
+  comprehensive document covering the whole architecture, every building block,
+  the decisions and their trade-offs, known limitations, and a roadmap of
+  features & improvements.
 - **Architecture** — [`docs/architecture/`](docs/architecture): system overview,
   business capabilities, processes, domain objects, microservices, event
   processing, data lake, node infrastructure, security/wallets, high-load.
