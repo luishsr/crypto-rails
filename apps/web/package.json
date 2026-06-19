@@ -1,0 +1,31 @@
+{
+  "name": "@crypto-rails/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Operations console for the Crypto Rails platform — accounts, deposits, withdrawals (live saga), custody, and a real-time event feed.",
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "next": "14.2.15",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "viem": "^2.21.0",
+    "kafkajs": "^2.2.4",
+    "ulid": "^2.3.0",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.453.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4",
+    "@types/node": "^22.5.0",
+    "@types/react": "18.3.11",
+    "@types/react-dom": "18.3.0",
+    "tailwindcss": "^3.4.13",
+    "postcss": "^8.4.47",
+    "autoprefixer": "^10.4.20"
+  }
+}

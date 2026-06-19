@@ -150,6 +150,32 @@ covered by unit tests; the live demo path is EVM.
 > hot MPC key is seeded from anvil's funded account #0 (`SIGNING_HOT_KEY`) so
 > withdrawals come from a funded, recoverable address. Production sets neither.
 
+## Operations console
+
+`make up` also serves a polished **operations console** (Next.js) at
+**http://localhost:3000** — drive the whole platform from a browser and watch it
+work in real time.
+
+![Operations console — overview](docs/screenshots/overview.png)
+
+- **Overview** — custodied / in-flight / pending totals, per-service health
+  (sync + async), and a **live event feed** streamed from the Kafka backbone over
+  SSE.
+- **Accounts** — provision customer wallets and see balances (available /
+  reserved / pending) update live.
+- **Deposit** — send a real on-chain deposit and watch it move *detected →
+  pending → confirmed → spendable*.
+- **Withdraw** — submit a withdrawal and watch the **saga timeline** (reserve →
+  sign → broadcast → commit) advance from live events, with the on-chain tx hash.
+- **Custody** — hot/warm/cold tiers, signing-policy caps & fail-safes, and the
+  approvals audit log.
+- **Network** — the node-gateway provider pool (self-hosted + managed failover,
+  circuit-breaker state) and the live EIP-1559 fee market.
+
+The console is a thin **backend-for-frontend**: its API routes call the same gRPC
+(HTTP-shim) service endpoints and produce/consume the same Kafka topics the rest
+of the platform uses — no special backdoors. Source: [`apps/web`](apps/web).
+
 Per-language inner loop:
 
 ```bash
@@ -172,6 +198,7 @@ services/
   signing-service/    TS — MPC/HSM custody + policy engine
   gas-oracle/         TS — EIP-1559 + UTXO coin selection
   wallet/             TS — address derivation & resolution
+apps/web/             Next.js operations console + backend-for-frontend
 contracts/            Solidity — ERC-20/721, deposit forwarder, batch disburser
 docs/architecture/    00-overview … 09-high-load (+ diagrams)
 docs/adr/             12 Architecture Decision Records

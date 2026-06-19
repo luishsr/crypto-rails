@@ -200,3 +200,32 @@ services:
         condition: service_started
       gas-oracle:
         condition: service_started
+
+  # ---- Operations console (Next.js) -----------------------------------------
+  # Runs on the compose network so its BFF reaches every service by name; only
+  # its own port is published. Open http://localhost:3000.
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    environment:
+      LEDGER_URL: http://ledger-core:50051
+      WALLET_URL: http://wallet:50054
+      SIGNING_URL: http://signing-service:50052
+      GAS_ORACLE_URL: http://gas-oracle:8082
+      NODE_GATEWAY_URL: http://node-gateway:8081
+      ANVIL_RPC: http://anvil:8545
+      KAFKA_BROKERS: redpanda:9092
+      EVM_CHAIN_ID_ETHEREUM: "31337"
+      HOT_ADDRESS_ETHEREUM: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      ledger-core:
+        condition: service_started
+      wallet:
+        condition: service_started
+      anvil:
+        condition: service_healthy

@@ -1,0 +1,44 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html, body {
+  height: 100%;
+}
+
+body {
+  @apply bg-canvas text-ink antialiased;
+  background-image:
+    radial-gradient(1200px 600px at 80% -10%, rgba(52, 211, 153, 0.06), transparent 60%),
+    radial-gradient(900px 500px at 0% 0%, rgba(96, 165, 250, 0.05), transparent 55%);
+  background-attachment: fixed;
+}
+
+/* thin, unobtrusive scrollbars to match the terminal aesthetic */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a3340 transparent;
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: #2a3340; border-radius: 8px; }
+
+@layer components {
+  .panel {
+    @apply rounded-xl border border-edge bg-panel shadow-panel;
+  }
+  .panel-pad { @apply p-5; }
+  .label {
+    @apply text-[11px] uppercase tracking-wider text-faint;
+  }
+  .kbd {
+    @apply rounded border border-edge bg-panel-2 px-1.5 py-0.5 font-mono text-[11px] text-muted;
+  }
+  .link {
+    @apply text-info underline-offset-2 hover:underline;
+  }
+}
