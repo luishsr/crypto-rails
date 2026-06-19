@@ -229,3 +229,32 @@ services:
         condition: service_started
       anvil:
         condition: service_healthy
+
+  # ---- Customer portal (Next.js, internet banking) --------------------------
+  # The retail-facing app: deposits, payments, withdrawals, loans, savings &
+  # investments. Runs in-network; product state lives in Redis. Open :3200.
+  portal:
+    build:
+      context: ..
+      dockerfile: apps/portal/Dockerfile
+    environment:
+      LEDGER_URL: http://ledger-core:50051
+      WALLET_URL: http://wallet:50054
+      ANVIL_RPC: http://anvil:8545
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKERS: redpanda:9092
+      EVM_CHAIN_ID_ETHEREUM: "31337"
+      # Demo accrual acceleration: one year of interest per 10 minutes of real time
+      # (so savings/loan interest is visible during a demo). Production accrues real-time.
+      YIELD_SECONDS_PER_YEAR: "600"
+    ports:
+      - "${PORTAL_PORT:-3200}:3200"
+    depends_on:
+      ledger-core:
+        condition: service_started
+      wallet:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      anvil:
+        condition: service_healthy
