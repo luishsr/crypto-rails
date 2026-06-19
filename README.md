@@ -176,6 +176,30 @@ The console is a thin **backend-for-frontend**: its API routes call the same gRP
 (HTTP-shim) service endpoints and produce/consume the same Kafka topics the rest
 of the platform uses — no special backdoors. Source: [`apps/web`](apps/web).
 
+## Customer portal (internet banking)
+
+`make up` also serves a customer-facing **internet-banking portal** (Next.js) at
+**http://localhost:3200** — the retail experience on top of the same platform.
+
+![Customer portal — dashboard](docs/screenshots/portal-home.png)
+
+- **Wallet & deposits** — balance, deposit address, receive crypto on-chain.
+- **Payments** — pay another member **instantly and free** (one ledger transfer),
+  or send to any `0x` address (the withdrawal saga).
+- **Loans** — borrow to your wallet instantly, watch interest accrue, repay part
+  or in full.
+- **Savings & investments** — open positions (4.5–11.2% APY) and watch the yield
+  accrue live; redeem back to your wallet anytime.
+- **Activity** — a grouped history of every movement.
+
+Every banking product is modelled as **proper double-entry postings** against the
+ledger (loans/savings move value to/from a treasury pool; interest flows through
+a bank-income account) — balances are always read from the ledger, so nothing
+drifts. Product state lives in Redis. Source: [`apps/portal`](apps/portal).
+
+> Demo accrual is accelerated (`YIELD_SECONDS_PER_YEAR`, ~1 year per 10 min) so
+> interest is visible while you watch; production accrues in real time.
+
 Per-language inner loop:
 
 ```bash
@@ -199,6 +223,7 @@ services/
   gas-oracle/         TS — EIP-1559 + UTXO coin selection
   wallet/             TS — address derivation & resolution
 apps/web/             Next.js operations console + backend-for-frontend
+apps/portal/          Next.js customer portal (internet banking)
 contracts/            Solidity — ERC-20/721, deposit forwarder, batch disburser
 docs/architecture/    00-overview … 09-high-load (+ diagrams)
 docs/adr/             12 Architecture Decision Records
