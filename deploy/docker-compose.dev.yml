@@ -1,0 +1,18 @@
+# Dev override: publishes the otherwise-internal services on host ports so you can
+# run the console with `next dev` on the host (fast HMR) while the backend runs in
+# compose. Usage:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml up -d
+#   (then in apps/web: cp .env.example .env.local && npm run dev)
+services:
+  signing-service:
+    ports:
+      - "50052:50052"
+  gas-oracle:
+    ports:
+      - "8101:8082"
+  node-gateway:
+    ports:
+      - "8102:8081"
+  # The console itself is typically run via `next dev` on the host in this mode.
+  web:
+    profiles: ["disabled"]
